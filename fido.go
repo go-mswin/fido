@@ -34,6 +34,7 @@ package fido
 import (
 	"errors"
 	"fmt"
+	"os"
 	"unicode/utf16"
 )
 
@@ -73,7 +74,8 @@ var (
 	ErrNoKey = errors.New("fido: no security key is attached")
 
 	// ErrNotElevated is returned when a key was FOUND and Windows refused to
-	// open it with ERROR_ACCESS_DENIED.
+	// open it with ERROR_ACCESS_DENIED and this process is not elevated (an
+	// elevated process gets [ErrAccessDenied] instead).
 	//
 	// Since Windows 10 1903 that is the answer to any process that is not
 	// elevated. It is deliberately distinct from ErrNoKey: reporting "no key"
@@ -81,6 +83,14 @@ var (
 	// administrator".
 	ErrNotElevated = errors.New("fido: a security key is attached but Windows refuses to open it: " +
 		"since Windows 10 1903 only an elevated (administrator) process may open a FIDO HID device")
+
+	// ErrAccessDenied is returned when Windows refused to open a key with
+	// ERROR_ACCESS_DENIED although this process IS elevated. Elevation is then
+	// not the cause: another holder has the device (some security software and
+	// the Windows WebAuthn service itself can), or a policy forbids it. It wraps
+	// [os.ErrPermission].
+	ErrAccessDenied = fmt.Errorf("fido: a security key is attached and this process is elevated, "+
+		"but Windows still refuses to open it (another holder or a policy): %w", os.ErrPermission)
 
 	// ErrBusy is returned when another process holds the key exclusively.
 	ErrBusy = errors.New("fido: the security key is in use by another process")
@@ -127,6 +137,18 @@ func payloadLen(byteLength uint16) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// checkReportLens refuses a device whose reports are not the CTAPHID size.
+// CTAP 2.1 fixes the report at ReportSize bytes; a device declaring another
+// length would be opened and then fail every Send, so OpenDevice refuses it up
+// front with a clear error. Devices still lists it, so a person can see it.
+func checkReportLens(in, out int, d Device) error {
+	if in != ReportSize || out != ReportSize {
+		return fmt.Errorf("fido: %s declares %d-byte input and %d-byte output reports, "+
+			"CTAPHID requires %d", d, in, out, ReportSize)
+	}
+	return nil
 }
 
 // frameOut builds the buffer WriteFile takes: the report-ID byte (zero) and
@@ -209,9 +231,15 @@ const (
 )
 
 // openError turns the error CreateFileW returned into one a caller can act on.
-func openError(code uint32, d Device, cause error) error {
+//
+// elevated is whether this process is elevated: an access-denied answer to an
+// elevated process is not a matter of elevation.
+func openError(code uint32, d Device, cause error, elevated bool) error {
 	switch code {
 	case errorAccessDenied:
+		if elevated {
+			return fmt.Errorf("%w: %s", ErrAccessDenied, d)
+		}
 		return fmt.Errorf("%w: %s", ErrNotElevated, d)
 	case errorSharingViolation:
 		return fmt.Errorf("%w: %s", ErrBusy, d)

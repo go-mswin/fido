@@ -45,12 +45,13 @@ jobs:
           git diff --exit-code -- go.mod go.sum
       - name: Vet
         run: go vet ./...
-      # These two run HERE and nowhere else: the struct layout and the HRESULT
-      # table are checked against x/sys/windows, which is compiled only on
+      # These two run HERE and nowhere else: the struct layouts and the no-key
+      # enumeration use x/sys/windows and the Windows DLLs, which exist only on
       # Windows. They are the only automated check on the half no runner can
       # exercise, because a runner has no authenticator and no one to touch it.
+      # Both names are real tests in fido_windows_test.go.
       - name: Test
-        run: go test -v -run 'Layout|LaidOut|ErrorNumbers' ./...
+        run: go test -v -run 'TestStructLayouts|TestDevicesDoesNotFail' ./...
       - name: Test everything
         run: go test ./...
 

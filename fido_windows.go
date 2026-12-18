@@ -271,7 +271,7 @@ func OpenDevice(d Device) (authn.Transport, error) {
 	if err != nil {
 		var errno syscall.Errno
 		if errors.As(err, &errno) {
-			return nil, openError(uint32(errno), d, err)
+			return nil, openError(uint32(errno), d, err, Elevated())
 		}
 		return nil, fmt.Errorf("fido: opening %s: %w", d, err)
 	}
@@ -286,6 +286,10 @@ func OpenDevice(d Device) (authn.Transport, error) {
 		windows.CloseHandle(h)
 		return nil, fmt.Errorf("fido: %s is not a CTAPHID interface", d)
 	}
+	if err := checkReportLens(in, out, d); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
 	return &transport{dev: d, h: h, in: in, out: out}, nil
 }
 
@@ -299,7 +303,7 @@ func (t *transport) wait(o *op, slices int, stop func() error) (uint32, error) {
 	for i := 0; slices < 0 || i < slices; i++ {
 		ev, err := windows.WaitForSingleObject(o.ov.HEvent, pollSlice)
 		if err != nil {
-			return 0, t.abort(o, fmt.Errorf("fido: waiting on %s: %w", t.dev.Name, err))
+			return t.abort(o, fmt.Errorf("fido: waiting on %s: %w", t.dev.Name, err))
 		}
 		if ev == windows.WAIT_OBJECT_0 {
 			var n uint32
@@ -309,17 +313,22 @@ func (t *transport) wait(o *op, slices int, stop func() error) (uint32, error) {
 			return n, nil
 		}
 		if err := stop(); err != nil {
-			return 0, t.abort(o, err)
+			return t.abort(o, err)
 		}
 	}
-	return 0, t.abort(o, fmt.Errorf("fido: %s did not take the report", t.dev.Name))
+	return t.abort(o, fmt.Errorf("fido: %s did not take the report", t.dev.Name))
 }
 
-func (t *transport) abort(o *op, why error) error {
+// abort cancels the operation and waits it out. An operation that completed
+// just before the cancellation took effect succeeded: its data is returned
+// (n, nil) and not lost to the reason for stopping.
+func (t *transport) abort(o *op, why error) (uint32, error) {
 	_ = windows.CancelIoEx(t.h, &o.ov)
 	var n uint32
-	_ = windows.GetOverlappedResult(t.h, &o.ov, &n, true)
-	return why
+	if err := windows.GetOverlappedResult(t.h, &o.ov, &n, true); err == nil {
+		return n, nil
+	}
+	return 0, why
 }
 
 func (t *transport) failed(err error) error {
@@ -364,17 +373,20 @@ func (t *transport) Send(report []byte) error {
 	o.buf = buf
 	var n uint32
 	werr := windows.WriteFile(t.h, o.buf, &n, &o.ov)
-	if pending, err := t.issue(werr); err != nil {
+	if _, err := t.issue(werr); err != nil {
 		return err
-	} else if pending {
-		if n, err = t.wait(o, writeSlices, func() error {
-			if t.closed.Load() {
-				return os.ErrClosed
-			}
-			return nil
-		}); err != nil {
-			return err
+	}
+	// Even an immediate completion is read back through GetOverlappedResult,
+	// as Receive does: it is the one place that reports the byte count for an
+	// overlapped handle, so the count WriteFile returned is not trusted.
+	n, err = t.wait(o, writeSlices, func() error {
+		if t.closed.Load() {
+			return os.ErrClosed
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if int(n) != len(buf) {
 		return fmt.Errorf("fido: wrote %d of %d bytes to %s", n, len(buf), t.dev.Name)
@@ -399,13 +411,11 @@ func (t *transport) Receive(ctx context.Context) ([]byte, error) {
 	defer o.release()
 	var n uint32
 	rerr := windows.ReadFile(t.h, o.buf, &n, &o.ov)
-	pending, err := t.issue(rerr)
-	if err != nil {
+	if _, err := t.issue(rerr); err != nil {
 		return nil, err
 	}
 	// Even an immediate completion is read back through GetOverlappedResult,
 	// the one place that reports the byte count for an overlapped handle.
-	_ = pending
 	n, err = t.wait(o, -1, func() error {
 		if err := ctx.Err(); err != nil {
 			return err

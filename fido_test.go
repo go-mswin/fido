@@ -5,6 +5,7 @@ package fido
 import (
 	"bytes"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -175,15 +176,37 @@ func TestPathFromDetail(t *testing.T) {
 func TestOpenError(t *testing.T) {
 	d := Device{Name: "Key", VendorID: 0x1050, ProductID: 0x0407}
 	cause := errors.New("boom")
-	if err := openError(5, d, cause); !errors.Is(err, ErrNotElevated) || !strings.Contains(err.Error(), "1050:0407") {
-		t.Errorf("access denied: %v", err)
+	if err := openError(5, d, cause, false); !errors.Is(err, ErrNotElevated) || errors.Is(err, ErrAccessDenied) ||
+		!strings.Contains(err.Error(), "1050:0407") {
+		t.Errorf("access denied, not elevated: %v", err)
 	}
-	if err := openError(32, d, cause); !errors.Is(err, ErrBusy) {
-		t.Errorf("sharing: %v", err)
+	// Elevated: elevation is not the cause, so the answer must not claim it is.
+	err := openError(5, d, cause, true)
+	if !errors.Is(err, ErrAccessDenied) || !errors.Is(err, os.ErrPermission) || errors.Is(err, ErrNotElevated) ||
+		!strings.Contains(err.Error(), "1050:0407") {
+		t.Errorf("access denied, elevated: %v", err)
 	}
-	err := openError(2, d, cause)
-	if !errors.Is(err, cause) || errors.Is(err, ErrNotElevated) {
-		t.Errorf("other: %v", err)
+	for _, el := range []bool{false, true} {
+		if err := openError(32, d, cause, el); !errors.Is(err, ErrBusy) {
+			t.Errorf("sharing (elevated=%v): %v", el, err)
+		}
+		err := openError(2, d, cause, el)
+		if !errors.Is(err, cause) || errors.Is(err, ErrNotElevated) || errors.Is(err, ErrAccessDenied) {
+			t.Errorf("other (elevated=%v): %v", el, err)
+		}
+	}
+}
+
+func TestCheckReportLens(t *testing.T) {
+	d := Device{Name: "Key", VendorID: 1, ProductID: 2}
+	if err := checkReportLens(ReportSize, ReportSize, d); err != nil {
+		t.Errorf("64/64 refused: %v", err)
+	}
+	for _, c := range [][2]int{{ReportSize + 1, ReportSize}, {ReportSize, ReportSize - 1}, {8, 8}, {0, 0}} {
+		err := checkReportLens(c[0], c[1], d)
+		if err == nil || !strings.Contains(err.Error(), "CTAPHID requires 64") {
+			t.Errorf("in=%d out=%d: %v", c[0], c[1], err)
+		}
 	}
 }
 
