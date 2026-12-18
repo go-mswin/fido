@@ -230,14 +230,18 @@ const (
 	errorSharingViolation = 32
 )
 
+// isElevated is Elevated, as a variable so a test can answer for a process of
+// either kind.
+var isElevated = Elevated
+
 // openError turns the error CreateFileW returned into one a caller can act on.
 //
-// elevated is whether this process is elevated: an access-denied answer to an
-// elevated process is not a matter of elevation.
-func openError(code uint32, d Device, cause error, elevated bool) error {
+// An access-denied answer to an elevated process is not a matter of elevation,
+// so it is told apart through isElevated.
+func openError(code uint32, d Device, cause error) error {
 	switch code {
 	case errorAccessDenied:
-		if elevated {
+		if isElevated() {
 			return fmt.Errorf("%w: %s", ErrAccessDenied, d)
 		}
 		return fmt.Errorf("%w: %s", ErrNotElevated, d)

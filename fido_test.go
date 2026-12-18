@@ -176,21 +176,25 @@ func TestPathFromDetail(t *testing.T) {
 func TestOpenError(t *testing.T) {
 	d := Device{Name: "Key", VendorID: 0x1050, ProductID: 0x0407}
 	cause := errors.New("boom")
-	if err := openError(5, d, cause, false); !errors.Is(err, ErrNotElevated) || errors.Is(err, ErrAccessDenied) ||
+	defer func(f func() bool) { isElevated = f }(isElevated)
+	isElevated = func() bool { return false }
+	if err := openError(5, d, cause); !errors.Is(err, ErrNotElevated) || errors.Is(err, ErrAccessDenied) ||
 		!strings.Contains(err.Error(), "1050:0407") {
 		t.Errorf("access denied, not elevated: %v", err)
 	}
 	// Elevated: elevation is not the cause, so the answer must not claim it is.
-	err := openError(5, d, cause, true)
+	isElevated = func() bool { return true }
+	err := openError(5, d, cause)
 	if !errors.Is(err, ErrAccessDenied) || !errors.Is(err, os.ErrPermission) || errors.Is(err, ErrNotElevated) ||
 		!strings.Contains(err.Error(), "1050:0407") {
 		t.Errorf("access denied, elevated: %v", err)
 	}
 	for _, el := range []bool{false, true} {
-		if err := openError(32, d, cause, el); !errors.Is(err, ErrBusy) {
+		isElevated = func() bool { return el }
+		if err := openError(32, d, cause); !errors.Is(err, ErrBusy) {
 			t.Errorf("sharing (elevated=%v): %v", el, err)
 		}
-		err := openError(2, d, cause, el)
+		err := openError(2, d, cause)
 		if !errors.Is(err, cause) || errors.Is(err, ErrNotElevated) || errors.Is(err, ErrAccessDenied) {
 			t.Errorf("other (elevated=%v): %v", el, err)
 		}

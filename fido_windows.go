@@ -214,6 +214,10 @@ func describe(path string) (Device, bool) {
 type op struct {
 	ov  windows.Overlapped
 	buf []byte
+	// n and done: abort found the operation completed (n bytes) despite the
+	// cancellation.
+	n    uint32
+	done bool
 }
 
 var liveOps sync.Map
@@ -271,7 +275,7 @@ func OpenDevice(d Device) (authn.Transport, error) {
 	if err != nil {
 		var errno syscall.Errno
 		if errors.As(err, &errno) {
-			return nil, openError(uint32(errno), d, err, Elevated())
+			return nil, openError(uint32(errno), d, err)
 		}
 		return nil, fmt.Errorf("fido: opening %s: %w", d, err)
 	}
@@ -303,7 +307,7 @@ func (t *transport) wait(o *op, slices int, stop func() error) (uint32, error) {
 	for i := 0; slices < 0 || i < slices; i++ {
 		ev, err := windows.WaitForSingleObject(o.ov.HEvent, pollSlice)
 		if err != nil {
-			return t.abort(o, fmt.Errorf("fido: waiting on %s: %w", t.dev.Name, err))
+			return 0, t.abort(o, fmt.Errorf("fido: waiting on %s: %w", t.dev.Name, err))
 		}
 		if ev == windows.WAIT_OBJECT_0 {
 			var n uint32
@@ -313,22 +317,31 @@ func (t *transport) wait(o *op, slices int, stop func() error) (uint32, error) {
 			return n, nil
 		}
 		if err := stop(); err != nil {
-			return t.abort(o, err)
+			return 0, t.abort(o, err)
 		}
 	}
-	return t.abort(o, fmt.Errorf("fido: %s did not take the report", t.dev.Name))
+	return 0, t.abort(o, fmt.Errorf("fido: %s did not take the report", t.dev.Name))
 }
 
 // abort cancels the operation and waits it out. An operation that completed
-// just before the cancellation took effect succeeded: its data is returned
-// (n, nil) and not lost to the reason for stopping.
-func (t *transport) abort(o *op, why error) (uint32, error) {
+// just before the cancellation took effect succeeded: abort records its byte
+// count in o, and settle then returns it instead of the reason for stopping.
+func (t *transport) abort(o *op, why error) error {
 	_ = windows.CancelIoEx(t.h, &o.ov)
 	var n uint32
 	if err := windows.GetOverlappedResult(t.h, &o.ov, &n, true); err == nil {
-		return n, nil
+		o.n, o.done = n, true
 	}
-	return 0, why
+	return why
+}
+
+// settle turns the outcome of wait into the outcome of the operation: one that
+// abort found completed is a success whatever made wait stop.
+func settle(o *op, n uint32, err error) (uint32, error) {
+	if o.done {
+		return o.n, nil
+	}
+	return n, err
 }
 
 func (t *transport) failed(err error) error {
@@ -385,6 +398,7 @@ func (t *transport) Send(report []byte) error {
 		}
 		return nil
 	})
+	n, err = settle(o, n, err)
 	if err != nil {
 		return err
 	}
@@ -425,6 +439,7 @@ func (t *transport) Receive(ctx context.Context) ([]byte, error) {
 		}
 		return nil
 	})
+	n, err = settle(o, n, err)
 	if err != nil {
 		return nil, err
 	}
