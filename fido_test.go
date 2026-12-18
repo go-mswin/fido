@@ -139,12 +139,11 @@ func TestPathFromDetail(t *testing.T) {
 	if got, err := pathFromDetail(append(buf, 'z', 0)); err != nil || got != `\\?\hid#vid_1050` {
 		t.Fatalf("trailing: %q, %v", got, err)
 	}
-	// Both sides of the length guard: below the fixed part plus one character
-	// the error names the size; at it, the error is about the terminator.
-	for _, n := range []int{0, 3, 5} {
-		_, err := pathFromDetail(make([]byte, n))
-		if err == nil || !strings.Contains(err.Error(), "bytes") {
-			t.Errorf("%d-byte buffer: %v", n, err)
+	// A buffer too short to hold the fixed part and one character has no
+	// terminator inside it, so it is refused, never indexed past its end.
+	for _, n := range []int{0, 3, 4, 5} {
+		if _, err := pathFromDetail(make([]byte, n)); err == nil {
+			t.Errorf("%d-byte buffer accepted", n)
 		}
 	}
 	if _, err := pathFromDetail(make([]byte, 6)); err != nil {

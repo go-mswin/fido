@@ -183,10 +183,10 @@ func detailSize(required uint32) (int, error) {
 // inside the buffer, since the OS wrote it and a short buffer is not to be read
 // past.
 func pathFromDetail(buf []byte) (string, error) {
-	if len(buf) < detailHeader+2 {
-		return "", fmt.Errorf("fido: device interface detail is %d bytes", len(buf))
+	var body []byte
+	if len(buf) > detailHeader {
+		body = buf[detailHeader:]
 	}
-	body := buf[detailHeader:]
 	n := len(body) / 2
 	if n > maxStringChars {
 		n = maxStringChars
