@@ -139,12 +139,21 @@ func TestPathFromDetail(t *testing.T) {
 	if got, err := pathFromDetail(append(buf, 'z', 0)); err != nil || got != `\\?\hid#vid_1050` {
 		t.Fatalf("trailing: %q, %v", got, err)
 	}
-	// A buffer too short to hold the fixed part and one character has no
-	// terminator inside it, so it is refused, never indexed past its end.
+	// A buffer too short to hold the fixed part and one character is refused
+	// with its size, and never indexed past its end: a panic is reported as a
+	// failed assertion, so the guard is held by a test and not by luck.
 	for _, n := range []int{0, 3, 4, 5} {
-		if _, err := pathFromDetail(make([]byte, n)); err == nil {
-			t.Errorf("%d-byte buffer accepted", n)
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%d-byte buffer panicked: %v", n, r)
+				}
+			}()
+			_, err := pathFromDetail(make([]byte, n))
+			if err == nil || !strings.Contains(err.Error(), "bytes") {
+				t.Errorf("%d-byte buffer: %v", n, err)
+			}
+		}()
 	}
 	if _, err := pathFromDetail(make([]byte, 6)); err != nil {
 		t.Errorf("6-byte buffer holding the empty path: %v", err)
