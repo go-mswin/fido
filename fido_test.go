@@ -139,8 +139,16 @@ func TestPathFromDetail(t *testing.T) {
 	if got, err := pathFromDetail(append(buf, 'z', 0)); err != nil || got != `\\?\hid#vid_1050` {
 		t.Fatalf("trailing: %q, %v", got, err)
 	}
-	if _, err := pathFromDetail([]byte{8, 0, 0}); err == nil {
-		t.Error("tiny buffer accepted")
+	// Both sides of the length guard: below the fixed part plus one character
+	// the error names the size; at it, the error is about the terminator.
+	for _, n := range []int{0, 3, 5} {
+		_, err := pathFromDetail(make([]byte, n))
+		if err == nil || !strings.Contains(err.Error(), "bytes") {
+			t.Errorf("%d-byte buffer: %v", n, err)
+		}
+	}
+	if _, err := pathFromDetail(make([]byte, 6)); err != nil {
+		t.Errorf("6-byte buffer holding the empty path: %v", err)
 	}
 	if _, err := pathFromDetail(append([]byte{8, 0, 0, 0}, utf16le("abc", false)...)); err == nil {
 		t.Error("unterminated path accepted")
