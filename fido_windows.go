@@ -214,6 +214,10 @@ func describe(path string) (Device, bool) {
 type op struct {
 	ov  windows.Overlapped
 	buf []byte
+	// n and done: abort found the operation completed (n bytes) despite the
+	// cancellation.
+	n    uint32
+	done bool
 }
 
 var liveOps sync.Map
@@ -286,6 +290,10 @@ func OpenDevice(d Device) (authn.Transport, error) {
 		windows.CloseHandle(h)
 		return nil, fmt.Errorf("fido: %s is not a CTAPHID interface", d)
 	}
+	if err := checkReportLens(in, out, d); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
 	return &transport{dev: d, h: h, in: in, out: out}, nil
 }
 
@@ -315,11 +323,25 @@ func (t *transport) wait(o *op, slices int, stop func() error) (uint32, error) {
 	return 0, t.abort(o, fmt.Errorf("fido: %s did not take the report", t.dev.Name))
 }
 
+// abort cancels the operation and waits it out. An operation that completed
+// just before the cancellation took effect succeeded: abort records its byte
+// count in o, and settle then returns it instead of the reason for stopping.
 func (t *transport) abort(o *op, why error) error {
 	_ = windows.CancelIoEx(t.h, &o.ov)
 	var n uint32
-	_ = windows.GetOverlappedResult(t.h, &o.ov, &n, true)
+	if err := windows.GetOverlappedResult(t.h, &o.ov, &n, true); err == nil {
+		o.n, o.done = n, true
+	}
 	return why
+}
+
+// settle turns the outcome of wait into the outcome of the operation: one that
+// abort found completed is a success whatever made wait stop.
+func settle(o *op, n uint32, err error) (uint32, error) {
+	if o.done {
+		return o.n, nil
+	}
+	return n, err
 }
 
 func (t *transport) failed(err error) error {
@@ -364,17 +386,21 @@ func (t *transport) Send(report []byte) error {
 	o.buf = buf
 	var n uint32
 	werr := windows.WriteFile(t.h, o.buf, &n, &o.ov)
-	if pending, err := t.issue(werr); err != nil {
+	if _, err := t.issue(werr); err != nil {
 		return err
-	} else if pending {
-		if n, err = t.wait(o, writeSlices, func() error {
-			if t.closed.Load() {
-				return os.ErrClosed
-			}
-			return nil
-		}); err != nil {
-			return err
+	}
+	// Even an immediate completion is read back through GetOverlappedResult,
+	// as Receive does: it is the one place that reports the byte count for an
+	// overlapped handle, so the count WriteFile returned is not trusted.
+	n, err = t.wait(o, writeSlices, func() error {
+		if t.closed.Load() {
+			return os.ErrClosed
 		}
+		return nil
+	})
+	n, err = settle(o, n, err)
+	if err != nil {
+		return err
 	}
 	if int(n) != len(buf) {
 		return fmt.Errorf("fido: wrote %d of %d bytes to %s", n, len(buf), t.dev.Name)
@@ -399,13 +425,11 @@ func (t *transport) Receive(ctx context.Context) ([]byte, error) {
 	defer o.release()
 	var n uint32
 	rerr := windows.ReadFile(t.h, o.buf, &n, &o.ov)
-	pending, err := t.issue(rerr)
-	if err != nil {
+	if _, err := t.issue(rerr); err != nil {
 		return nil, err
 	}
 	// Even an immediate completion is read back through GetOverlappedResult,
 	// the one place that reports the byte count for an overlapped handle.
-	_ = pending
 	n, err = t.wait(o, -1, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -415,6 +439,7 @@ func (t *transport) Receive(ctx context.Context) ([]byte, error) {
 		}
 		return nil
 	})
+	n, err = settle(o, n, err)
 	if err != nil {
 		return nil, err
 	}

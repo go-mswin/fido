@@ -22,7 +22,12 @@ FIDO HID device (usage page 0xF1D0, usage 0x01): Windows reserves the keys for
 its own WebAuthn service. An elevated process (run as administrator) can.
 Opening a key from a normal process fails with `ACCESS_DENIED`, which this
 package reports as `ErrNotElevated`, and `Elevated()` tells a program up front
-whether it can succeed at all.
+whether it can succeed at all. An elevated process that is still refused gets
+`ErrAccessDenied` (wrapping `os.ErrPermission`) instead: elevation is then not
+the cause, and another holder of the device or a policy is.
+
+`OpenDevice` refuses a device whose reports are not 64 bytes (65 with the
+report ID) with an error naming the declared sizes; `Devices` still lists it.
 
 This is the very limit that
 [go-mswin/webauthn](https://github.com/go-mswin/webauthn) names in its section
@@ -47,7 +52,7 @@ is unmeasured, see below.
 | `OpenDevice(Device) (authn.Transport, error)` | a chosen key |
 | `Open(ctx) (*authn.Key, error)` | the first key, wrapped by `authn.Open` |
 | `ReportSize`, `UsagePageFIDO`, `UsageCTAPHID` | 64, 0xF1D0, 0x01 |
-| `ErrNoKey`, `ErrNotElevated`, `ErrBusy`, `ErrUnsupported` | match with `errors.Is` |
+| `ErrNoKey`, `ErrNotElevated`, `ErrAccessDenied`, `ErrBusy`, `ErrUnsupported` | match with `errors.Is` |
 
 Compared with the siblings: the same `Device`, `Devices`, `Transport`,
 `OpenDevice`, `Open`, `ErrNoKey`, `ReportSize` and `UsagePageFIDO`. Windows has
@@ -68,8 +73,10 @@ context's cancellation and deadline; `Close` aborts a pending read.
   adds and strips it.
 * I/O: `CreateFileW` with `FILE_FLAG_OVERLAPPED`, `ReadFile` and `WriteFile`
   with an `OVERLAPPED` that lives on the heap until the kernel is done with it,
-  `GetOverlappedResult`, and `CancelIoEx` when the context ends or the
-  transport closes.
+  `GetOverlappedResult` (the byte count of reads and writes alike is read
+  there, and a short write is refused), and `CancelIoEx` when the context ends
+  or the transport closes; a read that completed just before the cancellation
+  returns its report rather than the cancellation error.
 * Framing: the 64-byte packets of the CTAPHID transport (CTAP 2.1 section
   11.2) are `go-authn/fido`'s business; this package moves whole reports.
 
